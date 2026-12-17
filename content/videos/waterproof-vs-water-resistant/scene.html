@@ -348,7 +348,7 @@ function sceneCTA(t) {            // 23.4 – 26
   pill('Not sure? Send us a photo of the label', W / 2, 1340, { bg: C.ink, size: 38, alpha: a * k3 });
 }
 
-function render(t) {
+function renderAnim(t) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.fillStyle = C.bg;
@@ -359,13 +359,45 @@ function render(t) {
   sceneHybrid(t);
   sceneCompare(t);
   sceneCTA(t);
-  // thin progress bar at the very bottom of the safe area
-  ctx.fillStyle = 'rgba(30,27,24,.12)'; ctx.fillRect(140, 1700, 800, 6);
-  ctx.fillStyle = C.water; ctx.fillRect(140, 1700, 800 * clamp(t / DURATION), 6);
+  if (!window.VOICE) {
+    // thin progress bar (silent version only; the voiced version shows subtitles here)
+    ctx.fillStyle = 'rgba(30,27,24,.12)'; ctx.fillRect(140, 1700, 800, 6);
+    ctx.fillStyle = C.water; ctx.fillRect(140, 1700, 800 * clamp(t / DURATION), 6);
+  }
+}
+
+// Voiced version: voice.js sets window.VOICE = {duration, map: [[voiceT, animT]...], subs: [[start, end, text]...]}
+function voiceToAnim(t) {
+  const m = window.VOICE.map;
+  if (t <= m[0][0]) return m[0][1];
+  for (let i = 1; i < m.length; i++) {
+    if (t <= m[i][0]) return lerp(m[i-1][1], m[i][1], (t - m[i-1][0]) / (m[i][0] - m[i-1][0]));
+  }
+  return m[m.length - 1][1];
+}
+function subtitle(t) {
+  const s = window.VOICE.subs.find(x => t >= x[0] && t < x[1]);
+  if (!s) return;
+  const pop = easeOut(prog(t, s[0], s[0] + 0.12));
+  ctx.save();
+  ctx.translate(W / 2, 1665); ctx.scale(0.92 + 0.08 * pop, 0.92 + 0.08 * pop); ctx.translate(-W / 2, -1665);
+  pill(s[2], W / 2, 1665, { bg: 'rgba(30,27,24,.92)', size: 52, h: 96, padX: 38 });
+  ctx.restore();
+}
+function render(t) {
+  if (window.VOICE) { renderAnim(voiceToAnim(t)); subtitle(t); }
+  else renderAnim(t);
 }
 window.render = render;
-window.DURATION = DURATION;
-document.fonts.ready.then(() => { render(0); window.READY = true; });
+
+function start() {
+  window.DURATION = window.VOICE ? window.VOICE.duration : DURATION;
+  document.fonts.ready.then(() => { render(0); window.READY = true; });
+}
+if (location.search.includes('voice')) {
+  const sc = document.createElement('script');
+  sc.src = 'voice.js'; sc.onload = start; document.head.appendChild(sc);
+} else start();
 </script>
 </body>
 </html>
