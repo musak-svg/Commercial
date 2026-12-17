@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #000; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// "Water resistant ≠ waterproof" — 9:16 reel, rendered frame by frame.
+// render(t) draws the frame at t seconds. DURATION is the total length.
+const W = 1080, H = 1920;
+const DURATION = 26;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+const C = {
+  bg: '#F3EEE7', ink: '#1E1B18', mute: '#6B635B',
+  water: '#2F8FD8', waterLight: '#9FD0F5',
+  bad: '#C8452F', good: '#2E8B57',
+  wear: '#E9E4DC', decor: '#B07A4A', decorDark: '#8E5E34',
+  hdf: '#C9A27A', hdfDark: '#A98158', backing: '#5A4632',
+  spc: '#8D9196', spcDark: '#6F7378', pad: '#3B3F45',
+};
+const FONT = 'Inter, "Inter Display", Arial, sans-serif';
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeOut = k => 1 - Math.pow(1 - clamp(k), 3);
+const easeInOut = k => { k = clamp(k); return k < .5 ? 4*k*k*k : 1 - Math.pow(-2*k + 2, 3) / 2; };
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+// fade in over [a, a+d], hold, fade out over [b-d, b]
+const vis = (t, a, b, d = 0.35) => Math.min(prog(t, a, a + d), 1 - prog(t, b - d, b));
+
+function text(str, x, y, { size = 64, weight = 800, color = C.ink, align = 'center', alpha = 1, font = FONT } = {}) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.fillStyle = color;
+  ctx.font = `${weight} ${size}px ${font}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+  ctx.restore();
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function pill(str, cx, cy, { bg = C.ink, fg = '#fff', size = 40, padX = 34, h = 76, alpha = 1 } = {}) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.font = `800 ${size}px ${FONT}`;
+  const w = ctx.measureText(str).width + padX * 2;
+  ctx.fillStyle = bg;
+  rrect(cx - w / 2, cy - h / 2, w, h, h / 2);
+  ctx.fill();
+  ctx.restore();
+  text(str, cx, cy + 2, { size, color: fg, alpha });
+}
+function drop(x, y, r, color = C.water, alpha = 1) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.9);
+  ctx.bezierCurveTo(x + r * 0.2, y - r * 1.2, x + r, y - r * 0.6, x + r, y);
+  ctx.arc(x, y, r, 0, Math.PI, false);
+  ctx.bezierCurveTo(x - r, y - r * 0.6, x - r * 0.2, y - r * 1.2, x, y - r * 1.9);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.55)';
+  ctx.beginPath();
+  ctx.ellipse(x - r * 0.35, y - r * 0.15, r * 0.18, r * 0.32, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+function woodGrain(x, y, w, h, base, dark, seed) {
+  ctx.fillStyle = base;
+  ctx.fillRect(x, y, w, h);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.strokeStyle = dark; ctx.lineWidth = 2; ctx.globalAlpha = 0.45;
+  for (let i = 0; i < 7; i++) {
+    const yy = y + (i + 0.5) * h / 7;
+    ctx.beginPath();
+    for (let xx = x; xx <= x + w; xx += 20) {
+      const off = Math.sin(xx * 0.012 + i * 1.7 + seed) * 3;
+      xx === x ? ctx.moveTo(xx, yy + off) : ctx.lineTo(xx, yy + off);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function speckle(x, y, w, h, base, dots, seed) {
+  ctx.fillStyle = base;
+  ctx.fillRect(x, y, w, h);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  let s = seed;
+  const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+  for (let i = 0; i < w * h / 260; i++) {
+    ctx.fillStyle = dots[i % dots.length];
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(x + rnd() * w, y + rnd() * h, 3 + rnd() * 3, 3 + rnd() * 3);
+  }
+  ctx.restore();
+}
+function fibres(x, y, w, h, base, dark) {
+  ctx.fillStyle = base;
+  ctx.fillRect(x, y, w, h);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.strokeStyle = dark; ctx.lineWidth = 2; ctx.globalAlpha = 0.5;
+  let s = 7;
+  const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+  for (let i = 0; i < w * h / 500; i++) {
+    const fx = x + rnd() * w, fy = y + rnd() * h, a = (rnd() - 0.5) * 0.6;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + Math.cos(a) * 18, fy + Math.sin(a) * 18);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---------- the plank cross-section ----------
+// kind: 'laminate' | 'hybrid'. Two boards meeting at a joint in the middle.
+// swell 0..1 lifts the edges at the joint (laminate only). wet 0..1 tints the core.
+function plank(kind, cx, topY, { swell = 0, wet = 0, labels = 0 } = {}) {
+  const w = 860, x0 = cx - w / 2;
+  const layers = kind === 'laminate'
+    ? [['Wear layer', 14, 'wear'], ['Décor', 18, 'decor'], ['HDF core (wood fibre)', 120, 'hdf'], ['Backing', 16, 'backing']]
+    : [['Wear layer', 14, 'wear'], ['Décor', 18, 'decor'], ['SPC core (stone + plastic)', 120, 'spc'], ['Underlay', 26, 'pad']];
+  const total = layers.reduce((a, l) => a + l[1], 0);
+  const jx = cx; // joint position
+  const gap = 4;
+
+  for (const side of [-1, 1]) {
+    const bx = side < 0 ? x0 : jx + gap / 2;
+    const bw = w / 2 - gap / 2;
+    ctx.save();
+    // swelling: the board edge near the joint rises (peaking)
+    if (swell > 0) {
+      const lift = 34 * swell;
+      const pivotX = side < 0 ? bx : bx + bw;
+      ctx.translate(pivotX, topY + total);
+      ctx.rotate(side * Math.atan2(lift, bw)); // lift the edge at the joint
+      ctx.translate(-pivotX, -(topY + total));
+    }
+    let y = topY;
+    for (const [name, h, kindKey] of layers) {
+      let hh = h;
+      if (kindKey === 'hdf' && swell > 0) hh = h * (1 + 0.18 * swell);
+      const yy = y - (hh - h);
+      if (kindKey === 'wear') { ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(bx, yy, bw, hh); ctx.strokeStyle = '#d9d2c7'; ctx.lineWidth = 2; ctx.strokeRect(bx, yy, bw, hh); }
+      else if (kindKey === 'decor') woodGrain(bx, yy, bw, hh, C.decor, C.decorDark, side);
+      else if (kindKey === 'hdf') {
+        fibres(bx, yy, bw, hh, C.hdf, C.hdfDark);
+        if (wet > 0) {
+          // water spreading from the joint into the core
+          const reach = bw * 0.75 * clamp(wet);
+          const gx = side < 0 ? bx + bw : bx;
+          const g = ctx.createLinearGradient(gx, 0, gx - side * reach, 0);
+          g.addColorStop(0, 'rgba(47,143,216,.5)');
+          g.addColorStop(1, 'rgba(47,143,216,0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(side < 0 ? gx - reach : gx, yy, reach, hh);
+        }
+      }
+      else if (kindKey === 'spc') speckle(bx, yy, bw, hh, C.spc, ['#5f6368', '#b5b9be', '#7b7f84'], side < 0 ? 11 : 23);
+      else if (kindKey === 'backing') { ctx.fillStyle = C.backing; ctx.fillRect(bx, yy, bw, hh); }
+      else if (kindKey === 'pad') { ctx.fillStyle = C.pad; ctx.fillRect(bx, yy, bw, hh); }
+      y += h;
+    }
+    ctx.restore();
+  }
+
+  // layer labels on the right with leader lines
+  if (labels > 0) {
+    // labels stacked below the plank for readability
+    let yy = topY;
+    layers.forEach(([name, h, key], i) => {
+      const a = easeOut(clamp(labels * (layers.length + 1) - i));
+      const midY = yy + h / 2;
+      const tx = x0 + 40, ty = topY + total + 70 + i * 62;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = C.mute; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x0 + 18 + i * 8, midY); ctx.lineTo(x0 + 18 + i * 8, ty); ctx.lineTo(tx - 10, ty); ctx.stroke();
+      ctx.restore();
+      const isCore = key === 'hdf' || key === 'spc';
+      text(name, tx, ty, { size: isCore ? 40 : 34, weight: isCore ? 800 : 600, color: isCore ? C.ink : C.mute, align: 'left', alpha: a });
+      yy += h;
+    });
+  }
+  return { total, jx };
+}
+
+// ---------- scenes ----------
+function sceneHook(t) {           // 0 – 3.4
+  const a = vis(t, 0, 3.4, 0.25);
+  const k = easeOut(prog(t, 0.05, 0.6));
+  pill('BOXING DAY SALE TIP', W / 2, 520, { bg: C.bad, size: 38, alpha: a * k });
+  text('Water resistant', W / 2, 760 - (1 - k) * 40, { size: 112, alpha: a * k });
+  const k2 = easeOut(prog(t, 0.45, 1.0));
+  text('≠', W / 2, 905, { size: 150, color: C.bad, alpha: a * k2 });
+  const k3 = easeOut(prog(t, 0.8, 1.35));
+  text('waterproof', W / 2, 1050 + (1 - k3) * 40, { size: 112, color: C.water, alpha: a * k3 });
+  // falling drops
+  for (let i = 0; i < 6; i++) {
+    const p = ((t * 0.55 + i / 6) % 1);
+    drop(180 + i * 145, 1220 + p * 420, 16, C.water, a * 0.5 * Math.sin(p * Math.PI));
+  }
+}
+
+function sceneTag(t) {            // 3.2 – 7.4
+  const a = vis(t, 3.2, 7.4);
+  const k = easeOut(prog(t, 3.3, 3.9));
+  // price tag
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(W / 2, 820);
+  ctx.rotate(lerp(-0.25, -0.06, k));
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 18;
+  rrect(-330, -230, 660, 460, 36); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = C.bg; ctx.beginPath(); ctx.arc(-260, -160, 22, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(W / 2, 820);
+  ctx.rotate(lerp(-0.25, -0.06, k));
+  text('LAMINATE', 0, -120, { size: 54, alpha: a });
+  pill('WATER RESISTANT', 0, -15, { bg: C.water, size: 40, alpha: a });
+  text('-40%', 0, 120, { size: 120, color: C.bad, alpha: a });
+  ctx.restore();
+  const k2 = easeOut(prog(t, 4.3, 4.9));
+  text('Sounds like it’s fine', W / 2, 1210, { size: 64, weight: 700, alpha: a * k2 });
+  text('for the laundry, right?', W / 2, 1290, { size: 64, weight: 700, alpha: a * k2 });
+  const k3 = easeOut(prog(t, 5.6, 6.1));
+  text('Not quite.', W / 2, 1420, { size: 76, color: C.bad, alpha: a * k3 });
+}
+
+function sceneLaminate(t) {       // 7.2 – 13.6
+  const a = vis(t, 7.2, 13.6);
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a;
+  text('LAMINATE', W / 2, 440, { size: 76 });
+  text('inside the board', W / 2, 520, { size: 44, weight: 600, color: C.mute });
+  const topY = 760;
+  // water drop falls to the joint, puddles, seeps
+  const dp = prog(t, 8.4, 9.2);
+  const wet = easeInOut(prog(t, 9.4, 11.6));
+  const swell = easeInOut(prog(t, 10.4, 12.0));
+  plank('laminate', W / 2, topY, { wet, swell, labels: prog(t, 7.4, 8.4) });
+  if (dp < 1) drop(W / 2, lerp(600, topY - 18, easeInOut(dp)), 26);
+  // puddle on the joint, shrinking as it soaks in
+  const puddle = prog(t, 9.15, 9.3) * (1 - prog(t, 9.4, 11.2));
+  if (puddle > 0) {
+    ctx.fillStyle = 'rgba(47,143,216,.8)';
+    ctx.beginPath(); ctx.ellipse(W / 2, topY - 4, 90 * puddle + 10, 12 * puddle + 2, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+  const k = easeOut(prog(t, 10.2, 10.8));
+  pill('Water gets in at the joints', W / 2, 1390, { bg: C.ink, size: 40, alpha: a * k });
+  const k2 = easeOut(prog(t, 11.4, 12.0));
+  text('The wood-fibre core soaks it up', W / 2, 1500, { size: 50, weight: 700, alpha: a * k2 });
+  text('and swells.', W / 2, 1570, { size: 50, weight: 800, color: C.bad, alpha: a * k2 });
+}
+
+function sceneHybrid(t) {         // 13.4 – 19.4
+  const a = vis(t, 13.4, 19.4);
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a;
+  text('HYBRID', W / 2, 440, { size: 76 });
+  text('inside the board', W / 2, 520, { size: 44, weight: 600, color: C.mute });
+  const topY = 760;
+  plank('hybrid', W / 2, topY, { labels: prog(t, 13.6, 14.6) });
+  // drop falls, beads up, rolls off the side
+  const dp = prog(t, 14.6, 15.4);
+  if (dp < 1) drop(W / 2, lerp(600, topY - 18, easeInOut(dp)), 26);
+  else {
+    const rp = easeInOut(prog(t, 15.6, 17.4));
+    const bx = lerp(W / 2, W / 2 + 500, rp);
+    const by = topY - 20 + (bx > W / 2 + 430 ? (bx - (W / 2 + 430)) * 2.2 : 0);
+    ctx.fillStyle = C.water;
+    ctx.beginPath(); ctx.ellipse(bx, by, 24, 20, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.ellipse(bx - 8, by - 7, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+  const k = easeOut(prog(t, 15.8, 16.4));
+  pill('Stone + plastic core', W / 2, 1390, { bg: C.ink, size: 40, alpha: a * k });
+  const k2 = easeOut(prog(t, 16.8, 17.4));
+  text('doesn’t absorb water.', W / 2, 1500, { size: 50, weight: 700, alpha: a * k2 });
+  text('The core is waterproof.', W / 2, 1570, { size: 50, weight: 800, color: C.good, alpha: a * k2 });
+}
+
+function sceneCompare(t) {        // 19.2 – 23.6
+  const a = vis(t, 19.2, 23.6);
+  if (a <= 0) return;
+  const cols = [
+    { x: 290, title: 'Water resistant', title2: '', color: C.water, lines: ['Handles a spill', 'wiped up quickly', '', 'Core can still', 'soak up water'], mark: '!' , markColor: C.bad },
+    { x: 790, title: 'Waterproof', title2: '', color: C.good, lines: ['Core won’t', 'absorb water', '', 'Better pick for', 'laundry & kitchen'], mark: '✓', markColor: C.good },
+  ];
+  cols.forEach((c, i) => {
+    const k = easeOut(prog(t, 19.3 + i * 0.35, 19.9 + i * 0.35));
+    ctx.save();
+    ctx.globalAlpha = a * k;
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,.10)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
+    rrect(c.x - 230, 560 + (1 - k) * 60, 460, 820, 40); ctx.fill();
+    ctx.restore();
+    const oy = (1 - k) * 60;
+    ctx.save(); ctx.globalAlpha = a * k;
+    ctx.fillStyle = c.markColor;
+    ctx.beginPath(); ctx.arc(c.x, 680 + oy, 56, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    text(c.mark, c.x, 684 + oy, { size: 64, color: '#fff', alpha: a * k });
+    text(c.title, c.x, 850 + oy, { size: 50, color: c.color, alpha: a * k });
+    text(c.title2, c.x, 890 + oy, { size: 62, color: c.color, alpha: a * k });
+    c.lines.forEach((l, j) => text(l, c.x, 1020 + j * 58 + oy, { size: 38, weight: j >= 3 ? 700 : 600, color: j >= 3 && i === 0 ? C.bad : C.ink, alpha: a * k }));
+  });
+  text('Same word on the tag. Different floor.', W / 2, 1480, { size: 44, weight: 700, color: C.mute, alpha: a * easeOut(prog(t, 20.6, 21.2)) });
+}
+
+function sceneCTA(t) {            // 23.4 – 26
+  const a = Math.min(1, prog(t, 23.4, 23.8));
+  const k = easeOut(prog(t, 23.5, 24.1));
+  text('Buying for a wet area?', W / 2, 660, { size: 70, alpha: a * k });
+  text('Ask what the', W / 2, 820, { size: 92, alpha: a * k });
+  text('CORE is made of.', W / 2, 930, { size: 92, color: C.water, alpha: a * k });
+  const k2 = easeOut(prog(t, 24.4, 24.9));
+  text('A waterproof floor isn’t a waterproof room —', W / 2, 1110, { size: 36, weight: 600, color: C.mute, alpha: a * k2 });
+  text('installation still matters.', W / 2, 1160, { size: 36, weight: 600, color: C.mute, alpha: a * k2 });
+  const k3 = easeOut(prog(t, 24.9, 25.4));
+  pill('Not sure? Send us a photo of the label', W / 2, 1340, { bg: C.ink, size: 38, alpha: a * k3 });
+}
+
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+  sceneHook(t);
+  sceneTag(t);
+  sceneLaminate(t);
+  sceneHybrid(t);
+  sceneCompare(t);
+  sceneCTA(t);
+  // thin progress bar at the very bottom of the safe area
+  ctx.fillStyle = 'rgba(30,27,24,.12)'; ctx.fillRect(140, 1700, 800, 6);
+  ctx.fillStyle = C.water; ctx.fillRect(140, 1700, 800 * clamp(t / DURATION), 6);
+}
+window.render = render;
+window.DURATION = DURATION;
+document.fonts.ready.then(() => { render(0); window.READY = true; });
+</script>
+</body>
+</html>
